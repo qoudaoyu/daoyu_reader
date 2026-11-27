@@ -68,6 +68,8 @@ class ScreenshotTest {
 
     @Test fun readerNotes() {
         val id = importSamples()
+        // other tests change the font / theme; tap positions below assume the defaults
+        runBlocking { App.instance.settings.updateReader { com.daoyu.tingshu.data.ReaderSettings() } }
         rule.setContent { DaoyuTheme(dark = false) { ReaderScreen(id, {}, {}) } }
         shot("20_notes_before")
         // long press in the middle of the text selects a sentence
