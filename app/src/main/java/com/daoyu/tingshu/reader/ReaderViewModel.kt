@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -45,6 +46,9 @@ class ReaderViewModel(private val bookId: Long) : ViewModel() {
     val ui: StateFlow<ReaderUi> = _ui.asStateFlow()
 
     val bookmarks = app.db.bookmarks().observe(bookId)
+    /** 划线和想法，整本书 */
+    val notes: StateFlow<List<com.daoyu.tingshu.data.BookNote>> = app.db.notes().observe(bookId)
+        .stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.Eagerly, emptyList())
     val toast = MutableSharedFlow<String>(extraBufferCapacity = 4)
 
     // anchor: the reading position independent of layout
@@ -188,6 +192,33 @@ class ReaderViewModel(private val bookId: Long) : ViewModel() {
             val snippet = body.substring(s, (s + 60).coerceAtMost(body.length)).replace('\n', ' ')
             app.db.bookmarks().insert(Bookmark(bookId = bookId, chapter = cur.page.chapter, offset = s, chapterTitle = cur.layout.title, snippet = snippet))
             toast.emit("已添加书签")
+        }
+    }
+
+    private fun titleOf(ch: Int) = _chapters.value.getOrNull(ch)?.title ?: ""
+
+    /** 划线：和相邻或重叠的划线合并成一条 */
+    fun addUnderline(chapter: Int, start: Int, end: Int, body: String) = viewModelScope.launch(Dispatchers.IO) {
+        if (end <= start) return@launch
+        val dao = app.db.notes()
+        val (s, e, absorbed) = Marks.mergeUnderline(dao.inChapter(bookId, chapter), chapter, start, end)
+        absorbed.forEach { dao.delete(it) }
+        dao.insert(com.daoyu.tingshu.data.BookNote(bookId = bookId, chapter = chapter, startOff = s, endOff = e,
+            text = body.substring(s.coerceIn(0, body.length), e.coerceIn(0, body.length)), chapterTitle = titleOf(chapter)))
+    }
+
+    fun deleteNote(id: Long) = viewModelScope.launch(Dispatchers.IO) { app.db.notes().delete(id) }
+
+    /** 写想法：markId 不为空时改那一条（想法清空就变回普通划线），否则新建一条 */
+    fun saveThought(markId: Long?, chapter: Int, start: Int, end: Int, quote: String, note: String) = viewModelScope.launch(Dispatchers.IO) {
+        val dao = app.db.notes()
+        val text = note.trim()
+        val old = markId?.let { dao.get(it) }
+        if (old != null) {
+            dao.update(old.copy(note = text))
+        } else if (text.isNotEmpty() && end > start) {
+            dao.insert(com.daoyu.tingshu.data.BookNote(bookId = bookId, chapter = chapter, startOff = start, endOff = end,
+                text = quote, note = text, chapterTitle = titleOf(chapter)))
         }
     }
 

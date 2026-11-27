@@ -21,8 +21,8 @@ android {
         applicationId = "com.daoyu.tingshu"
         minSdk = 26
         targetSdk = 35
-        versionCode = 29
-        versionName = "1.4.9"
+        versionCode = 30
+        versionName = "1.5.0"
     }
 
     // Release signing reads ../keystore.properties (not included in this archive):

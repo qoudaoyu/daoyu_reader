@@ -118,6 +118,7 @@ class BookImporter(
         db.books().delete(bookId)
         db.chapters().deleteFor(bookId)
         db.bookmarks().deleteFor(bookId)
+        db.notes().deleteFor(bookId)
         storage.deleteBook(bookId)
     }
 }

@@ -9,6 +9,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.longClick
 import com.daoyu.tingshu.data.BookImporter
 import com.daoyu.tingshu.reader.ReaderScreen
 import com.daoyu.tingshu.settings.SettingsScreen
@@ -63,6 +64,27 @@ class ScreenshotTest {
         shot("3_reader_menu")
         rule.onNodeWithText("设置").performClick()
         shot("4_reader_style")
+    }
+
+    @Test fun readerNotes() {
+        val id = importSamples()
+        rule.setContent { DaoyuTheme(dark = false) { ReaderScreen(id, {}, {}) } }
+        shot("20_notes_before")
+        // long press in the middle of the text selects a sentence
+        rule.onRoot().performTouchInput { longClick(Offset(width * 0.45f, height * 0.40f)) }
+        shot("21_notes_selected")
+        rule.onNodeWithText("划线").performClick()
+        shot("22_notes_underlined")
+        // a note on another sentence, then tap it to see the note above the bar
+        val body = App.instance.storage.readChapter(id, 0)
+        val s = body.indexOf('。', body.length / 5) + 1
+        val e = body.indexOf('。', s) + 1
+        runBlocking { App.instance.db.notes().insert(com.daoyu.tingshu.data.BookNote(bookId = id, chapter = 0, startOff = s, endOff = e, text = body.substring(s, e), note = "这里写得真好，记下来以后再看。")) }
+        shot("23_notes_thought_line")
+        rule.onRoot().performTouchInput { click(Offset(width * 0.5f, height * 0.69f)) }
+        shot("24_notes_tap_thought")
+        rule.onNodeWithText("写想法").performClick()
+        shot("25_notes_thought_dialog")
     }
 
     @Test fun readerNight() {

@@ -72,27 +72,79 @@ class ChapterLayout(
         return if (idx < 0) pages.size - 1 else idx
     }
 
-    /** Rounded per-line bands (layout coordinates) covering a body range; used for the listening highlight. */
-    fun highlightPath(startBody: Int, endBody: Int): Path {
-        val p = Path()
+    /** Per-line glyph bands (layout coordinates: left, top = baseline - ascent, right, bottom = baseline + descent) of a body range. */
+    fun bands(startBody: Int, endBody: Int): List<android.graphics.RectF> {
+        val out = ArrayList<android.graphics.RectF>()
         val ls = bodyToLayout(startBody)
         val le = bodyToLayout(endBody)
-        if (le <= ls) return p
+        if (le <= ls) return out
         val first = layout.getLineForOffset(ls)
         val last = layout.getLineForOffset((le - 1).coerceAtLeast(ls))
         val descent = layout.paint.fontMetrics.descent
         val ascent = -layout.paint.fontMetrics.ascent
-        val pad = layout.paint.textSize * 0.18f
         for (line in first..last) {
             val s = maxOf(ls, layout.getLineStart(line))
             val e = minOf(le, layout.getLineVisibleEnd(line))
             if (e <= s) continue
-            val left = layout.getPrimaryHorizontal(s) - pad * 0.6f
-            val right = if (e >= layout.getLineVisibleEnd(line)) layout.getLineRight(line) + pad * 0.6f else layout.getPrimaryHorizontal(e) + pad * 0.6f
+            val left = xAt(line, s)
+            val right = if (e >= layout.getLineVisibleEnd(line)) xEnd(line) else xAt(line, e)
             val base = layout.getLineBaseline(line).toFloat()
-            p.addRoundRect(android.graphics.RectF(left, base - ascent - pad * 0.5f, right, base + descent + pad * 0.5f), pad, pad, Path.Direction.CW)
+            out.add(android.graphics.RectF(left, base - ascent, right, base + descent))
+        }
+        return out
+    }
+
+    /**
+     * Extra space per character that inter-character justification adds to [line] but the measuring calls
+     * did not report (the line's measured right edge falls short of the width). 0 when measurement already
+     * includes it, or the line is not justified (last line of a paragraph).
+     */
+    private fun justifyExtra(line: Int): Float {
+        if (Build.VERSION.SDK_INT < 35 || layout.justificationMode != Layout.JUSTIFICATION_MODE_INTER_CHARACTER) return 0f
+        val end = layout.getLineEnd(line)
+        if (line >= layout.lineCount - 1 || (end > 0 && layout.text[end - 1] == '\n')) return 0f
+        val st = layout.getLineStart(line)
+        val n = layout.getLineVisibleEnd(line) - st
+        val gap = layout.width - layout.getLineRight(line)
+        return if (n > 1 && gap > 0.5f) gap / (n - 1) else 0f
+    }
+
+    private fun xAt(line: Int, offset: Int): Float =
+        layout.getPrimaryHorizontal(offset) + justifyExtra(line) * (offset - layout.getLineStart(line))
+
+    private fun xEnd(line: Int): Float = if (justifyExtra(line) > 0f) layout.width.toFloat() else layout.getLineRight(line)
+
+    /** Rounded per-line bands (layout coordinates) covering a body range; used for the listening highlight. */
+    fun highlightPath(startBody: Int, endBody: Int): Path {
+        val p = Path()
+        val pad = layout.paint.textSize * 0.18f
+        for (r in bands(startBody, endBody)) {
+            p.addRoundRect(android.graphics.RectF(r.left - pad * 0.6f, r.top - pad * 0.5f, r.right + pad * 0.6f, r.bottom + pad * 0.5f), pad, pad, Path.Direction.CW)
         }
         return p
+    }
+
+    /** Body offset under a point in layout coordinates, limited to the lines of [page]. */
+    fun bodyAt(page: Page, x: Float, y: Float): Int {
+        val line = layout.getLineForVertical(y.toInt()).coerceIn(page.startLine, page.endLine - 1)
+        // nearest character boundary, using the same x positions the highlight and underline are drawn with
+        val st = layout.getLineStart(line)
+        val en = layout.getLineVisibleEnd(line)
+        var off = st
+        var best = Float.MAX_VALUE
+        for (o in st..en) {
+            val d = kotlin.math.abs((if (o == en) xEnd(line) else xAt(line, o)) - x)
+            if (d < best) { best = d; off = o }
+        }
+        return layoutToBody(off).coerceIn(page.startBody, page.endBody)
+    }
+
+    /** True when the point (layout coordinates) is over the text of a line on [page], not in a margin or gap. */
+    fun isOverText(page: Page, x: Float, y: Float): Boolean {
+        val line = layout.getLineForVertical(y.toInt())
+        if (line < page.startLine || line >= page.endLine) return false
+        if (y < layout.getLineTop(line) || y > layout.getLineBottom(line)) return false
+        return x >= layout.getLineLeft(line) - 8f && x <= xEnd(line) + 8f
     }
 }
 

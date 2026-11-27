@@ -45,6 +45,20 @@ data class Bookmark(
     val createdAt: Long = System.currentTimeMillis(),
 )
 
+/** 划线 / 想法：章节号 + 章内正文偏移 [startOff, endOff)。note 为空 = 只划线，不空 = 写了想法。 */
+@Entity(tableName = "notes", indices = [Index("bookId")])
+data class BookNote(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val bookId: Long,
+    val chapter: Int,
+    val startOff: Int,
+    val endOff: Int,
+    val text: String,                   // the underlined text, kept for the notes list
+    val note: String = "",
+    val chapterTitle: String = "",
+    val createdAt: Long = System.currentTimeMillis(),
+)
+
 @Entity(tableName = "tts_usage", primaryKeys = ["month", "engine"])
 data class TtsUsage(
     val month: String,                  // yyyy-MM

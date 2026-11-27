@@ -78,6 +78,30 @@ interface BookmarkDao {
 }
 
 @Dao
+interface NoteDao {
+    @Query("SELECT * FROM notes WHERE bookId = :bookId ORDER BY chapter, startOff")
+    fun observe(bookId: Long): Flow<List<BookNote>>
+
+    @Query("SELECT * FROM notes WHERE bookId = :bookId AND chapter = :chapter ORDER BY startOff")
+    suspend fun inChapter(bookId: Long, chapter: Int): List<BookNote>
+
+    @Query("SELECT * FROM notes WHERE id = :id")
+    suspend fun get(id: Long): BookNote?
+
+    @Insert
+    suspend fun insert(n: BookNote): Long
+
+    @Update
+    suspend fun update(n: BookNote)
+
+    @Query("DELETE FROM notes WHERE id = :id")
+    suspend fun delete(id: Long)
+
+    @Query("DELETE FROM notes WHERE bookId = :bookId")
+    suspend fun deleteFor(bookId: Long)
+}
+
+@Dao
 interface UsageDao {
     @Query("SELECT * FROM tts_usage WHERE month = :month AND engine = :engine")
     suspend fun get(month: String, engine: String): TtsUsage?
@@ -92,14 +116,23 @@ interface UsageDao {
     suspend fun put(u: TtsUsage)
 }
 
-@Database(entities = [Book::class, Chapter::class, Bookmark::class, TtsUsage::class], version = 3, exportSchema = false)
+@Database(entities = [Book::class, Chapter::class, Bookmark::class, TtsUsage::class, BookNote::class], version = 4, exportSchema = false)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun books(): BookDao
     abstract fun chapters(): ChapterDao
     abstract fun bookmarks(): BookmarkDao
     abstract fun usage(): UsageDao
+    abstract fun notes(): NoteDao
 
     companion object {
+        /** 1.5.0：划线和想法 */
+        val MIGRATION_3_4 = object : androidx.room.migration.Migration(3, 4) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS `notes` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `bookId` INTEGER NOT NULL, `chapter` INTEGER NOT NULL, `startOff` INTEGER NOT NULL, `endOff` INTEGER NOT NULL, `text` TEXT NOT NULL, `note` TEXT NOT NULL, `chapterTitle` TEXT NOT NULL, `createdAt` INTEGER NOT NULL)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_notes_bookId` ON `notes` (`bookId`)")
+            }
+        }
+
         fun create(context: Context): AppDatabase =
             Room.databaseBuilder(context, AppDatabase::class.java, "daoyu.db")
                 .addMigrations(object : androidx.room.migration.Migration(1, 2) {
@@ -112,7 +145,7 @@ abstract class AppDatabase : RoomDatabase() {
                     override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
                         db.execSQL("ALTER TABLE books ADD COLUMN dramaMode INTEGER NOT NULL DEFAULT 0")
                     }
-                })
+                }, MIGRATION_3_4)
                 .build()
     }
 }

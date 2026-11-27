@@ -57,6 +57,8 @@ import kotlin.math.roundToInt
 
 class PageInsets(val left: Dp, val top: Dp, val right: Dp, val bottom: Dp)
 
+private class MarkLine(val y: Float, val left: Float, val right: Float, val dashed: Boolean)
+
 /** Listening highlight: chapter + body range. */
 data class Highlight(val chapter: Int, val start: Int, val end: Int)
 
@@ -69,9 +71,26 @@ fun PageContent(
     progress: Float,
     showInfo: Boolean,
     modifier: Modifier = Modifier,
+    marks: List<com.daoyu.tingshu.data.BookNote> = emptyList(),
+    selection: TextSel? = null,
 ) {
     val density = LocalDensity.current
     val hlPaint = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
+    val markPaint = remember { Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND } }
+    // underlines on this page: (y, left, right, dashed) in layout coordinates
+    val lines = remember(ref?.key, marks) {
+        if (ref == null) emptyList() else {
+            val p = ref.page
+            val gap = ref.layout.layout.paint.textSize * 0.12f
+            marks.filter { it.chapter == p.chapter && it.endOff > p.startBody && it.startOff < p.endBody }
+                .sortedBy { it.note.isNotEmpty() }
+                .flatMap { m -> ref.layout.bands(m.startOff, m.endOff).map { r -> MarkLine(r.bottom + gap, r.left, r.right, m.note.isNotEmpty()) } }
+        }
+    }
+    val selRects = remember(ref?.key, selection) {
+        val sel = selection
+        if (ref == null || sel == null || sel.chapter != ref.page.chapter) emptyList() else ref.layout.bands(sel.start, sel.end)
+    }
     val hl = highlight?.takeIf { ref != null && it.chapter == ref.page.chapter && it.end > ref.page.startBody && it.start < ref.page.endBody }
     val path = remember(ref?.key, hl) { if (ref != null && hl != null) ref.layout.highlightPath(hl.start, hl.end) else null }
 
@@ -92,6 +111,22 @@ fun PageContent(
                     if (path != null) {
                         hlPaint.color = theme.text.copy(alpha = if (theme.dark) 0.16f else 0.09f).toArgb()
                         nc.drawPath(path, hlPaint)
+                    }
+                    if (selRects.isNotEmpty()) {
+                        val pad = layout.paint.textSize * 0.1f
+                        hlPaint.color = com.daoyu.tingshu.ui.Palette.Gold.copy(alpha = if (theme.dark) 0.34f else 0.26f).toArgb()
+                        selRects.forEach { r -> nc.drawRect(r.left - pad * 0.5f, r.top - pad, r.right + pad * 0.5f, r.bottom + pad, hlPaint) }
+                    }
+                    if (lines.isNotEmpty()) {
+                        val sw = maxOf(with(density) { 1.4.dp.toPx() }, layout.paint.textSize * 0.055f)
+                        markPaint.strokeWidth = sw
+                        markPaint.color = com.daoyu.tingshu.ui.Palette.Gold.copy(alpha = if (theme.dark) 0.85f else 0.95f).toArgb()
+                        val dash = android.graphics.DashPathEffect(floatArrayOf(sw * 2.6f, sw * 2.2f), 0f)
+                        lines.forEach { l ->
+                            markPaint.pathEffect = if (l.dashed) dash else null
+                            nc.drawLine(l.left, l.y, l.right, l.y, markPaint)
+                        }
+                        markPaint.pathEffect = null
                     }
                     layout.paint.color = theme.text.toArgb()
                     layout.draw(nc)
@@ -168,6 +203,7 @@ fun PageTurner(
     onTurn: (Boolean) -> Boolean,
     onCenterTap: () -> Unit,
     onLongPress: (Offset) -> Unit,
+    onTapText: (Offset) -> Boolean = { false },
     page: @Composable (PageRef?, Modifier) -> Unit,
 ) {
     BoxWithConstraints(Modifier.fillMaxSize().background(theme.bg)) {
@@ -176,6 +212,9 @@ fun PageTurner(
         val scope = rememberCoroutineScope()
         val slop = LocalViewConfiguration.current.touchSlop
         val longPressMs = LocalViewConfiguration.current.longPressTimeoutMillis
+        val tapText by androidx.compose.runtime.rememberUpdatedState(onTapText)
+        val longPress by androidx.compose.runtime.rememberUpdatedState(onLongPress)
+        val centerTap by androidx.compose.runtime.rememberUpdatedState(onCenterTap)
 
         suspend fun finish(forward: Boolean) {
             if (anim == "none") {
@@ -218,7 +257,7 @@ fun PageTurner(
                         }
                         if (decided == null) {
                             // long press
-                            onLongPress(down.position)
+                            longPress(down.position)
                             while (true) {
                                 val ev = awaitPointerEvent()
                                 ev.changes.forEach { it.consume() }
@@ -227,11 +266,12 @@ fun PageTurner(
                             return@awaitEachGesture
                         }
                         if (released && !dragging) {
+                            if (tapText(down.position)) return@awaitEachGesture
                             val x = down.position.x
                             when {
                                 x < widthPx / 3f -> scope.launch { programmatic(false) }
                                 x > widthPx * 2f / 3f -> scope.launch { programmatic(true) }
-                                else -> onCenterTap()
+                                else -> centerTap()
                             }
                             return@awaitEachGesture
                         }

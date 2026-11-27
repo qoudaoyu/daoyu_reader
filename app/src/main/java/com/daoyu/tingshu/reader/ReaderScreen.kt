@@ -115,8 +115,12 @@ fun ReaderScreen(bookId: Long, onBack: () -> Unit, onOpenSettings: () -> Unit, o
     val tts by app.tts.state.collectAsState()
 
     var panel by remember { mutableStateOf(Panel.None) }
+    var speakerPick by remember { mutableStateOf<Triple<Int, Int, String>?>(null) }
     var lastDayTheme by remember { mutableIntStateOf(if (settings.theme == NIGHT_THEME) 1 else settings.theme) }
-    var longPressAt by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    val notes by vm.notes.collectAsState()
+    var selection by remember { mutableStateOf<TextSel?>(null) }
+    var thought by remember { mutableStateOf<TextSel?>(null) }
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
 
     val systemDark = androidx.compose.foundation.isSystemInDarkTheme()
     val themeIdx = if (settings.followSystemDark && systemDark && !ReaderThemes[settings.theme].dark) NIGHT_THEME else settings.theme
@@ -166,6 +170,9 @@ fun ReaderScreen(bookId: Long, onBack: () -> Unit, onOpenSettings: () -> Unit, o
     }
 
     BackHandler(panel != Panel.None) { panel = if (panel == Panel.Menu) Panel.None else Panel.Menu }
+    BackHandler(selection != null) { selection = null }
+    // a page turn (by hand, volume key or listening) drops the selection
+    LaunchedEffect(ui.cur?.page?.chapter, ui.cur?.page?.index) { selection = null }
 
     val cutoutTop = WindowInsets.displayCutout.asPaddingValues().calculateTopPadding()
     val insets = PageInsets(
@@ -207,15 +214,39 @@ fun ReaderScreen(bookId: Long, onBack: () -> Unit, onOpenSettings: () -> Unit, o
             onLongPress = { pos ->
                 val cur = ui.cur ?: return@PageTurner
                 with(density) {
-                    val l = cur.layout.layout
-                    val y = pos.y - insets.top.toPx() + l.getLineTop(cur.page.startLine)
-                    val line = l.getLineForVertical(y.toInt()).coerceIn(cur.page.startLine, cur.page.endLine - 1)
-                    val off = l.getOffsetForHorizontal(line, pos.x - insets.left.toPx())
-                    longPressAt = cur.page.chapter to cur.layout.layoutToBody(off)
+                    val lx = pos.x - insets.left.toPx()
+                    val ly = pos.y - insets.top.toPx() + cur.layout.layout.getLineTop(cur.page.startLine)
+                    val off = cur.layout.bodyAt(cur.page, lx, ly)
+                    val body = cur.layout.body
+                    if (body.isEmpty()) return@PageTurner
+                    // long press on an underline / note picks that mark, so 写想法 edits it instead of adding another
+                    val hit = Marks.markAt(notes, cur.page.chapter, off)
+                    if (hit != null && cur.layout.isOverText(cur.page, lx, ly)) {
+                        selection = TextSel(hit.chapter, hit.startOff, hit.endOff, hit.id); panel = Panel.None
+                        return@PageTurner
+                    }
+                    val r = Marks.sentenceAt(body, off)
+                    val s = r.first.coerceIn(cur.page.startBody, cur.page.endBody)
+                    val e = (r.last + 1).coerceIn(s, cur.page.endBody)
+                    selection = TextSel(cur.page.chapter, s, if (e > s) e else (s + 1).coerceAtMost(body.length))
+                    panel = Panel.None
+                }
+            },
+            onTapText = { pos ->
+                val cur = ui.cur ?: return@PageTurner false
+                if (notes.isEmpty()) return@PageTurner false
+                with(density) {
+                    val lx = pos.x - insets.left.toPx()
+                    val ly = pos.y - insets.top.toPx() + cur.layout.layout.getLineTop(cur.page.startLine)
+                    if (!cur.layout.isOverText(cur.page, lx, ly)) return@PageTurner false
+                    val m = Marks.markAt(notes, cur.page.chapter, cur.layout.bodyAt(cur.page, lx, ly)) ?: return@PageTurner false
+                    selection = TextSel(m.chapter, m.startOff, m.endOff, m.id)
+                    true
                 }
             },
         ) { ref, mod ->
-            PageContent(ref, theme, insets, highlight, vm.progressOf(ref), settings.showInfoBar, mod)
+            PageContent(ref, theme, insets, highlight, vm.progressOf(ref), settings.showInfoBar, mod, notes,
+                selection?.takeIf { ref != null && ref.key == ui.cur?.key })
         }
 
         if (ui.loading) {
@@ -230,6 +261,53 @@ fun ReaderScreen(bookId: Long, onBack: () -> Unit, onOpenSettings: () -> Unit, o
         ) {
             MiniPlayer(theme, tts.playing, tts.loading, tts.status.ifEmpty { if (tts.drama) (tts.speaker ?: "旁白") else com.daoyu.tingshu.tts.Engines.label(tts.engine) },
                 onToggle = { app.tts.togglePause() }, onOpen = { panel = Panel.Listen }, onStop = { app.tts.stop() })
+        }
+
+        // ---- text selection: 复制 / 划线 / 写想法 / 听当前
+        val curRef = ui.cur
+        val sel = selection
+        if (sel != null && curRef != null && panel == Panel.None && sel.chapter == curRef.page.chapter) {
+            val body = curRef.layout.body
+            val selText = body.substring(sel.start.coerceIn(0, body.length), sel.end.coerceIn(0, body.length))
+            val mark = sel.markId?.let { id -> notes.firstOrNull { it.id == id } }
+            val drama = book?.dramaMode == true
+            val listening = tts.active && tts.bookId == bookId
+            val dramaLine = if (drama) app.director.lineAt(bookId, sel.chapter, sel.start) else null
+            val more = buildList<Pair<String, () -> Unit>> {
+                add("加书签" to { vm.addBookmark(); selection = null })
+                if (dramaLine != null) add("改说话人" to { speakerPick = Triple(sel.chapter, sel.start, dramaLine.speaker); selection = null })
+                if (listening) add("重新合成" to {
+                    val ok = app.tts.resynthesizeAt(sel.chapter, sel.start)
+                    Toast.makeText(context, if (ok) "正在重新合成这一句" else "这一句不在当前听书队列中", Toast.LENGTH_SHORT).show()
+                    selection = null
+                })
+            }
+            SelectionLayer(
+                ref = curRef, sel = sel, mark = mark, insets = insets,
+                onChange = { selection = it },
+                onDismiss = { selection = null },
+                onCopy = {
+                    clipboard.setText(androidx.compose.ui.text.AnnotatedString(selText))
+                    Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
+                    selection = null
+                },
+                onUnderline = { vm.addUnderline(sel.chapter, sel.start, sel.end, body); selection = null },
+                onRemoveMark = { mark?.let { vm.deleteNote(it.id) }; selection = null },
+                onThought = { thought = sel; selection = null },
+                onListen = { vm.listenFrom(sel.chapter, sel.start); selection = null },
+                more = more,
+            )
+        }
+        thought?.let { t ->
+            val mark = t.markId?.let { id -> notes.firstOrNull { it.id == id } }
+            val quote = mark?.text ?: ui.cur?.layout?.takeIf { it.chapter == t.chapter }?.body?.let { b -> b.substring(t.start.coerceIn(0, b.length), t.end.coerceIn(0, b.length)) } ?: ""
+            ThoughtDialog(theme, quote, mark?.note ?: "",
+                onSave = { text ->
+                    vm.saveThought(t.markId, t.chapter, t.start, t.end, quote, text)
+                    thought = null
+                },
+                onDelete = if (mark != null && mark.note.isNotEmpty()) ({ vm.deleteNote(mark.id); thought = null }) else null,
+                onDismiss = { thought = null })
         }
 
         // tap-catcher behind menus
@@ -288,24 +366,6 @@ fun ReaderScreen(bookId: Long, onBack: () -> Unit, onOpenSettings: () -> Unit, o
             ListenPanel(book, theme, onStart = { vm.startListening() }, onOpenSettings = onOpenSettings, onRefresh = { vm.refreshBook() }, onOpenCast = onOpenCast)
         }
 
-        var speakerPick by remember { mutableStateOf<Triple<Int, Int, String>?>(null) }
-        longPressAt?.let { (ch, off) ->
-            val drama = book?.dramaMode == true
-            val line = if (drama) app.director.lineAt(bookId, ch, off) else null
-            val listening = tts.active && tts.bookId == bookId
-            LongPressDialog(theme,
-                speaker = line?.speaker,
-                canResynth = listening,
-                onListen = { vm.listenFrom(ch, off); longPressAt = null },
-                onBookmark = { vm.addBookmark(); longPressAt = null },
-                onChangeSpeaker = { speakerPick = Triple(ch, off, line?.speaker ?: ""); longPressAt = null },
-                onResynth = {
-                    val ok = app.tts.resynthesizeAt(ch, off)
-                    Toast.makeText(context, if (ok) "正在重新合成这一句" else "这一句不在当前听书队列中", Toast.LENGTH_SHORT).show()
-                    longPressAt = null
-                },
-                onDismiss = { longPressAt = null })
-        }
         speakerPick?.let { (ch, off, current) ->
             val cast by app.director.cast(bookId).collectAsState()
             SpeakerDialog(theme, current, cast.members.filter { it.mergedInto == null }.sortedByDescending { it.lines }.map { it.name },
@@ -389,6 +449,7 @@ private fun MenuItem(icon: ImageVector, label: String, theme: ReaderTheme, onCli
 private fun TocPanel(vm: ReaderViewModel, theme: ReaderTheme, current: Int, onPick: (Int, Int) -> Unit) {
     val chapters by vm.chapters.collectAsState()
     val bookmarks by vm.bookmarks.collectAsState(initial = emptyList())
+    val notes by vm.notes.collectAsState()
     val book by vm.book.collectAsState()
     var tab by remember { mutableIntStateOf(0) }
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = (current - 4).coerceAtLeast(0))
@@ -399,7 +460,7 @@ private fun TocPanel(vm: ReaderViewModel, theme: ReaderTheme, current: Int, onPi
                 if (!book?.author.isNullOrEmpty()) Text(book!!.author, color = theme.secondary, fontSize = 12.sp)
                 Spacer(Modifier.height(10.dp))
                 Row {
-                    listOf("目录 ${chapters.size}", "书签 ${bookmarks.size}").forEachIndexed { i, t ->
+                    listOf("目录 ${chapters.size}", "书签 ${bookmarks.size}", "笔记 ${notes.size}").forEachIndexed { i, t ->
                         Text(
                             t, color = if (tab == i) theme.text else theme.secondary, fontSize = 14.sp,
                             fontWeight = if (tab == i) FontWeight.SemiBold else FontWeight.Normal,
@@ -418,6 +479,24 @@ private fun TocPanel(vm: ReaderViewModel, theme: ReaderTheme, current: Int, onPi
                             fontWeight = if (i == current) FontWeight.SemiBold else FontWeight.Normal,
                             modifier = Modifier.fillMaxWidth().clickable { onPick(i, 0) }.padding(horizontal = 20.dp, vertical = 13.dp)
                         )
+                    }
+                }
+            } else if (tab == 2) {
+                if (notes.isEmpty()) Text("还没有笔记。长按正文选中文字，可以划线或写想法。", color = theme.secondary, fontSize = 13.sp, modifier = Modifier.padding(20.dp))
+                LazyColumn {
+                    itemsIndexed(notes, key = { _, n -> n.id }) { _, n ->
+                        Column(Modifier.fillMaxWidth().clickable { onPick(n.chapter, n.startOff) }.padding(horizontal = 20.dp, vertical = 12.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(n.chapterTitle, color = theme.secondary, fontSize = 12.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("删除", color = theme.secondary, fontSize = 12.sp, modifier = Modifier.clickable { vm.deleteNote(n.id) }.padding(4.dp))
+                            }
+                            Row(Modifier.padding(top = 4.dp)) {
+                                Box(Modifier.width(3.dp).height(if (n.text.length > 22) 38.dp else 18.dp).background(Palette.Gold.copy(alpha = 0.7f)))
+                                Spacer(Modifier.width(8.dp))
+                                Text(n.text, color = if (n.note.isEmpty()) theme.text else theme.secondary, fontSize = 14.sp, lineHeight = 20.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                            }
+                            if (n.note.isNotEmpty()) Text(n.note, color = theme.text, fontSize = 14.sp, lineHeight = 20.sp, maxLines = 4, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
+                        }
                     }
                 }
             } else {
@@ -523,25 +602,6 @@ internal fun Chip(text: String, selected: Boolean, theme: ReaderTheme, onClick: 
             .clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 6.dp)
     ) {
         Text(text, color = if (selected) sel else theme.text, fontSize = 13.sp)
-    }
-}
-
-@Composable
-private fun LongPressDialog(
-    theme: ReaderTheme, speaker: String?, canResynth: Boolean,
-    onListen: () -> Unit, onBookmark: () -> Unit, onChangeSpeaker: () -> Unit, onResynth: () -> Unit, onDismiss: () -> Unit,
-) {
-    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
-        Surface(color = theme.bg, shape = RoundedCornerShape(16.dp)) {
-            Column(Modifier.width(260.dp).padding(vertical = 8.dp)) {
-                @Composable fun item(t: String, on: () -> Unit) =
-                    Text(t, color = theme.text, fontSize = 15.sp, modifier = Modifier.fillMaxWidth().clickable(onClick = on).padding(horizontal = 20.dp, vertical = 14.dp))
-                item("从这里开始听书", onListen)
-                if (speaker != null) item("改说话人（当前：$speaker）", onChangeSpeaker)
-                if (canResynth) item("这一句读得不对，重新合成", onResynth)
-                item("在本页添加书签", onBookmark)
-            }
-        }
     }
 }
 

@@ -120,10 +120,11 @@ app/src/main/assets/
 
 ## 5. 数据与存储
 
-- **数据库**（Room，`AppDatabase`，version 3）
+- **数据库**（Room，`AppDatabase`，version 4）
   - `books`：每本书一行，包含阅读进度（readChapter/readOffset/progress）、每本书固定的引擎 `ttsEngine`、多角色开关 `dramaMode`。
   - `chapters`：(bookId, idx) 主键，记录字数和累计起始字数（用于算全书进度）。
   - `bookmarks`：书签。
+  - `notes`（1.5.0，3→4 迁移）：划线和想法，章节号 + 章内正文偏移 `[startOff, endOff)`；`note` 为空是普通划线，不空是想法。选句、合并、命中逻辑在 `reader/Marks.kt`，选中层和工具条在 `reader/SelectionLayer.kt`。
   - `tts_usage`：(month, engine) 主键，记录 chars / requests / audioTokens / billedChars。
     - engine 字段除了 TTS 引擎，还用 `director`（千问角色分析）、`director_grok`、`voicedesign`、`doubao` 记各自的用量。
     - 角色分析的行里，`chars` 存的是输入 token，`audioTokens` 存的是输出 token。
