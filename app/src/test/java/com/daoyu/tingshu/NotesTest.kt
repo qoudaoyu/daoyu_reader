@@ -78,3 +78,13 @@ class NotesTest {
         room.close()
     }
 }
+
+/** Edge 的 Sec-MS-GEC v2：格式固定，5 分钟内不变，跨 5 分钟才变。 */
+class EdgeTokenTest {
+    @Test fun tokenShape() {
+        val t0 = com.daoyu.tingshu.tts.EdgeDrm.token(1_790_000_100L, "6A5AA1D4EAFF4E9FB37E23D68491D6F4")
+        org.junit.Assert.assertTrue(t0, Regex("[0-9A-F]{16}-[0-9A-F]{64}").matches(t0))
+        assertEquals(t0, com.daoyu.tingshu.tts.EdgeDrm.token(1_790_000_100L + 150, "6A5AA1D4EAFF4E9FB37E23D68491D6F4"))
+        org.junit.Assert.assertNotEquals(t0, com.daoyu.tingshu.tts.EdgeDrm.token(1_790_000_100L + 300, "6A5AA1D4EAFF4E9FB37E23D68491D6F4"))
+    }
+}

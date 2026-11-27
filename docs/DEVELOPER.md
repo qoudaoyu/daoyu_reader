@@ -305,6 +305,8 @@ DUMP_REPLY=/path                             导出每段的提示词和模型�
 
 ---
 
+- **Edge 校验 v2（1.5.1）**：2026 年下半年起 Edge 接口只认 `Sec-MS-GEC-Version=2-…`，token 是 `<16 hex>-<64 hex>`（隐藏前缀的 SHA-256 + CS64 校验），v1（ticks+token 的普通 SHA-256）一律 403。实现在 `tts/EdgeDrm.kt`，逐行移植自 edge-tts 7.3.1 `drm.py`。以后再 403，先对比 edge-tts 最新版的 `constants.py` 和 `drm.py`。被拒时按响应头 Date 校正手机时钟后重试一次。
+
 ## 12. 已知问题与待办
 
 - **嵌套引号**：`QuoteFinder` 不跨行。对白跨段落、只在最后一段闭合引号的写法，前面几段会被当成旁白。

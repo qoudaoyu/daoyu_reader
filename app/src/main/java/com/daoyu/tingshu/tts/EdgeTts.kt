@@ -10,7 +10,6 @@ import okhttp3.WebSocketListener
 import okio.ByteString
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -34,13 +33,21 @@ object EdgeTts : TtsEngine {
 
     override fun voiceKey(s: TtsSettings) = "${s.edgeVoice}|${s.edgeRate}|${s.edgePitch}"
 
-    /** Sec-MS-GEC: SHA-256 of Windows-epoch ticks (rounded to 5 min) + token. */
-    internal fun secMsGec(nowMillis: Long = System.currentTimeMillis()): String {
-        var seconds = nowMillis / 1000 + 11644473600L
-        seconds -= seconds % 300
-        val ticks = seconds * 10_000_000L
-        val digest = MessageDigest.getInstance("SHA-256").digest("$ticks$TOKEN".toByteArray(Charsets.US_ASCII))
-        return digest.joinToString("") { "%02X".format(it) }
+    /** Seconds to add to the phone clock; set from the server's Date header after a 403 (the token is time-based). */
+    @Volatile private var clockSkewSec = 0L
+
+    /** Sec-MS-GEC v2 (Microsoft rejects v1 with 403 since late 2026), see [EdgeDrm]. */
+    internal fun secMsGec(nowMillis: Long = System.currentTimeMillis()): String =
+        EdgeDrm.token(nowMillis / 1000 + clockSkewSec, TOKEN)
+
+    /** After a 403: if the server clock differs from ours by more than a minute, remember the difference. */
+    private fun adjustSkew(response: Response?): Boolean {
+        val date = response?.header("Date") ?: return false
+        val server = runCatching { java.text.SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", Locale.US).parse(date)?.time }.getOrNull() ?: return false
+        val skew = (server - System.currentTimeMillis()) / 1000
+        if (kotlin.math.abs(skew - clockSkewSec) < 60) return false
+        clockSkewSec = skew
+        return true
     }
 
     private fun timestamp(): String = SimpleDateFormat("EEE MMM dd yyyy HH:mm:ss 'GMT+0000 (Coordinated Universal Time)'", Locale.US)
@@ -55,10 +62,15 @@ object EdgeTts : TtsEngine {
         return "Microsoft Server Speech Text to Speech Voice ($locale, $name)"
     }
 
-    override suspend fun synthesize(text: String, s: TtsSettings, out: File): SynthInfo = withTimeout(40_000) {
+    private class SkewRetry : Exception()
+
+    override suspend fun synthesize(text: String, s: TtsSettings, out: File): SynthInfo =
+        try { once(text, s, out) } catch (_: SkewRetry) { once(text, s, out) }
+
+    private suspend fun once(text: String, s: TtsSettings, out: File): SynthInfo = withTimeout(40_000) {
         suspendCancellableCoroutine { cont ->
             val connId = UUID.randomUUID().toString().replace("-", "")
-            val url = "$BASE?TrustedClientToken=$TOKEN&ConnectionId=$connId&Sec-MS-GEC=${secMsGec()}&Sec-MS-GEC-Version=1-$CHROMIUM"
+            val url = "$BASE?TrustedClientToken=$TOKEN&ConnectionId=$connId&Sec-MS-GEC=${secMsGec()}&Sec-MS-GEC-Version=2-$CHROMIUM"
             val req = Request.Builder().url(url)
                 .header("Pragma", "no-cache")
                 .header("Cache-Control", "no-cache")
@@ -108,6 +120,10 @@ object EdgeTts : TtsEngine {
                 }
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    if (response?.code == 403 && adjustSkew(response)) {
+                        if (cont.isActive) cont.resumeWithException(SkewRetry())
+                        return
+                    }
                     val msg = when (response?.code) {
                         403 -> "Edge 语音拒绝访问（接口可能已变更）"
                         null -> "Edge 语音连接失败：${t.message ?: "网络错误"}"
