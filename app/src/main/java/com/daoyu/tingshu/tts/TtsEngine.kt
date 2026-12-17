@@ -15,7 +15,8 @@ fun aliyunBillingChars(text: String): Long = text.sumOf { c -> if (Character.Uni
  * @param skipEngine true when retrying this engine is pointless right now
  *        (bad key, no network route, quota used up) and the controller should fall back.
  */
-class TtsException(message: String, val skipEngine: Boolean = true) : Exception(message)
+/** [network]: the request never reached the service (DNS, timeout, dropped connection); worth retrying once the network is back. */
+class TtsException(message: String, val skipEngine: Boolean = true, val network: Boolean = false) : Exception(message)
 
 interface TtsEngine {
     val id: String

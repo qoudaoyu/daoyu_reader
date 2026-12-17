@@ -313,7 +313,11 @@ class TtsController(private val context: Context) {
                 val d = deferredAt(playIndex)
                 _state.update { it.copy(chapter = seg.chapter, chapterTitle = chTitle, segStart = seg.start, segEnd = seg.end, loading = !d.isCompleted, engine = sessionEngine, speaker = if (seg.drama) seg.role else null) }
                 saveProgress(seg)
-                val file = d.await()
+                var file = d.await()
+                if (file == null && netFailedText.contains(seg.text)) {
+                    _state.update { it.copy(loading = false) }   // the mini player shows the reconnect status
+                    file = retryOverNetwork(seg)
+                }
                 _state.update { it.copy(loading = false) }
                 if (file == null) {
                     _messages.tryEmit(failures.remove(seg) ?: "所有语音引擎都不可用，已暂停")
@@ -569,22 +573,49 @@ class TtsController(private val context: Context) {
         return null
     }
 
+    /** Texts whose last synthesis failed only because the network was away (set by [synthInto]). */
+    private val netFailedText = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<String, Boolean>())
+
+    /**
+     * The line was made ahead of time and failed on a network blip (phone switching Wi-Fi / mobile data,
+     * DNS hiccup, screen-off network limits). Instead of pausing, try again now and keep trying for about
+     * a minute while the network comes back; same voice, nothing is swapped. Null if it still fails.
+     */
+    private suspend fun retryOverNetwork(seg: Seg): File? {
+        val waits = longArrayOf(0, 3000, 5000, 10_000, 15_000)
+        for ((i, w) in waits.withIndex()) {
+            if (w > 0) {
+                _state.update { it.copy(status = "网络不稳定，正在重连…（${i}/${waits.size - 1}）") }
+                delay(w)
+            }
+            failures.remove(seg)
+            val f = if (seg.drama) synthesizeDrama(seg) else synthesizeWithFallback(seg)
+            if (f != null) { _state.update { it.copy(status = "") }; return f }
+            if (!netFailedText.contains(seg.text)) break   // failed for another reason: stop retrying
+        }
+        _state.update { it.copy(status = "") }
+        return null
+    }
+
     /** Synthesizes into [out] unless it is cached, retrying passing errors. Returns null on success, else why it failed. */
     private suspend fun synthInto(out: File, usageEngine: String?, text: String, call: suspend (File) -> SynthInfo): String? {
-        if (out.exists() && out.length() > 0) { out.setLastModified(System.currentTimeMillis()); return null }
+        if (out.exists() && out.length() > 0) { out.setLastModified(System.currentTimeMillis()); netFailedText.remove(text); return null }
         var attempt = 0
         while (true) {
             try {
+                if (netFailuresForTest > 0) { netFailuresForTest--; throw TtsException("测试：Unable to resolve host", skipEngine = false, network = true) }
                 val tmp = File(out.path + ".part")
                 val info = call(tmp)
                 if (!tmp.renameTo(out)) return "缓存写入失败"
                 if (usageEngine != null) recordUsage(usageEngine, text, info)
+                netFailedText.remove(text)
                 return null
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 // a bad key or used-up quota will not fix itself; anything else gets two more tries
                 if (!(e is TtsException && e.skipEngine) && attempt++ < 2) { delay(800L * attempt); continue }
+                if ((e is TtsException && e.network) || e is java.io.IOException) netFailedText.add(text) else netFailedText.remove(text)
                 return e.message ?: e.javaClass.simpleName
             }
         }
@@ -618,6 +649,9 @@ class TtsController(private val context: Context) {
 
     /** Robolectric's MediaPlayer cannot play real audio; tests that drive the pipeline treat every file as played. */
     internal var skipPlaybackForTest = false
+
+    /** Tests: the next N multi-role synth calls fail as if the network were down. */
+    @Volatile internal var netFailuresForTest = 0
 
     private val speechAttrs = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
     private val playbackGain by lazy { PlaybackGain(context, speechAttrs) }

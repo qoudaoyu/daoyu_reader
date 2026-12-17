@@ -82,7 +82,7 @@ object DoubaoTts {
                 }
             } catch (e: IOException) {
                 if (attempt++ < 2) { delay(1500L * attempt); continue }
-                throw TtsException("豆包语音连接失败：${e.message ?: "网络错误"}", skipEngine = false)
+                throw TtsException("豆包语音连接失败：${e.message ?: "网络错误"}", skipEngine = false, network = true)
             }
             if (errMsg != null) {
                 if (errCode < 0 && attempt++ < 3) { delay(2500L * attempt); continue }

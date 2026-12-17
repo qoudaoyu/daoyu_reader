@@ -68,7 +68,7 @@ object QwenTts : TtsEngine {
             val (code, raw) = try {
                 Http.client.newCall(req).execute().use { it.code to (it.body?.string().orEmpty()) }
             } catch (e: IOException) {
-                throw TtsException("通义语音连接失败：${e.message ?: "网络错误"}", skipEngine = false)
+                throw TtsException("通义语音连接失败：${e.message ?: "网络错误"}", skipEngine = false, network = true)
             }
             if (code == 429 && attempt < 3) { attempt++; delay(3_000L * attempt); continue }
             val root = try { Json.parseToJsonElement(raw).jsonObject } catch (_: Exception) { null }

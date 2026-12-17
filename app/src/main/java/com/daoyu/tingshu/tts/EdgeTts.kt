@@ -129,7 +129,7 @@ object EdgeTts : TtsEngine {
                         null -> "Edge 语音连接失败：${t.message ?: "网络错误"}"
                         else -> "Edge 语音错误 ${response.code}"
                     }
-                    if (cont.isActive) cont.resumeWithException(TtsException(msg, skipEngine = response?.code == 403))
+                    if (cont.isActive) cont.resumeWithException(TtsException(msg, skipEngine = response?.code == 403, network = response == null))
                 }
             })
             cont.invokeOnCancellation { ws.cancel() }
