@@ -52,18 +52,27 @@ class TtsService : LifecycleService() {
         }
         ContextCompat.registerReceiver(this, noisy, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY), ContextCompat.RECEIVER_NOT_EXPORTED)
         wakeLock = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "daoyu:listen").apply { setReferenceCounted(false) }
+        // With the screen off, Wi-Fi drops into power-save; on a weak signal requests then stall until the
+        // screen comes on again. Keep Wi-Fi fully awake while listening, like music apps that stream.
+        val wm = applicationContext.getSystemService(android.net.wifi.WifiManager::class.java)
+        @Suppress("DEPRECATION")
+        wifiLocks = listOfNotNull(
+            wm?.createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF, "daoyu:listen-wifi"),
+            if (Build.VERSION.SDK_INT >= 29) wm?.createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "daoyu:listen-wifi-ll") else null,
+        ).onEach { it.setReferenceCounted(false) }
 
         lifecycleScope.launch {
             tts.state.collect { st ->
                 if (!st.active) {
                     if (started) {
                         wakeLock?.release()
+                        wifiOff()
                         ServiceCompat.stopForeground(this@TtsService, ServiceCompat.STOP_FOREGROUND_REMOVE)
                         stopSelf()
                     }
                     return@collect
                 }
-                if (st.playing) wakeLock?.acquire(3 * 60 * 60 * 1000L) else wakeLock?.release()
+                if (st.playing) { wakeLock?.acquire(3 * 60 * 60 * 1000L); wifiOn() } else { wakeLock?.release(); wifiOff() }
                 session.setMetadata(
                     MediaMetadataCompat.Builder()
                         .putString(MediaMetadataCompat.METADATA_KEY_TITLE, st.chapterTitle.ifEmpty { st.bookTitle })
@@ -130,8 +139,13 @@ class TtsService : LifecycleService() {
         started = true
     }
 
+    private var wifiLocks: List<android.net.wifi.WifiManager.WifiLock> = emptyList()
+    private fun wifiOn() = wifiLocks.forEach { runCatching { if (!it.isHeld) it.acquire() } }
+    private fun wifiOff() = wifiLocks.forEach { runCatching { if (it.isHeld) it.release() } }
+
     override fun onDestroy() {
         wakeLock?.release()
+        wifiOff()
         unregisterReceiver(noisy)
         session.release()
         super.onDestroy()

@@ -34,6 +34,17 @@ object Http {
         .pingInterval(15, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .build()
+
+    /**
+     * For one short sentence of speech. On weak Wi-Fi a request can stall without failing; with the
+     * 90 s read timeout above, a few stalled retries meant minutes of silence. Speech starts streaming
+     * within a few seconds when the network is fine, so give up early and let the caller retry.
+     */
+    val speech: OkHttpClient = client.newBuilder()
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .callTimeout(40, TimeUnit.SECONDS)
+        .build()
 }
 
 /** Wraps raw 16-bit little-endian mono PCM into a WAV container. */

@@ -56,4 +56,15 @@ class CloudLiveTest {
         run(QwenTts, TtsSettings(qwenVoice = "Dylan"), "qwen_dylan_dialect_noinstruct")
         run(QwenTts, TtsSettings(qwenVoice = "Stella", qwenStyle = ""), "qwen_stella_plain")
     }
+
+    /** 豆包走短超时的 Http.speech 客户端，正常网络下一句要能顺利合成（需要 VOLC_KEY，约 0.02 元）。 */
+    @Test fun doubaoShortTimeout() = runBlocking {
+        val key = System.getenv("VOLC_KEY").orEmpty(); assumeTrue(key.isNotEmpty())
+        App.instance.keys.volcKey = key
+        val out = File(outDir, "doubao_short.wav")
+        val t0 = System.currentTimeMillis()
+        com.daoyu.tingshu.tts.DoubaoTts.synthesize(text, "zh_male_yangguangqingnian_uranus_bigtts", "", out)
+        println("LIVE doubao ${out.length()}B ${System.currentTimeMillis() - t0}ms")
+        org.junit.Assert.assertTrue(out.length() > 20_000)
+    }
 }

@@ -60,7 +60,7 @@ object DoubaoTts {
             var errCode = 0
             val os = java.io.ByteArrayOutputStream()
             try {
-                Http.client.newCall(req).execute().use { r ->
+                Http.speech.newCall(req).execute().use { r ->
                     val src = r.body?.source() ?: throw TtsException("豆包语音没有返回内容", skipEngine = false)
                     if (!r.isSuccessful) {
                         val raw = src.readUtf8().take(300)
@@ -81,7 +81,7 @@ object DoubaoTts {
                     }
                 }
             } catch (e: IOException) {
-                if (attempt++ < 2) { delay(1500L * attempt); continue }
+                // no retry here: the caller retries network errors (and waits for the network to come back)
                 throw TtsException("豆包语音连接失败：${e.message ?: "网络错误"}", skipEngine = false, network = true)
             }
             if (errMsg != null) {
