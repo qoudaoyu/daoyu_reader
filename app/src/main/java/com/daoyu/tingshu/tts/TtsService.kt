@@ -50,6 +50,8 @@ class TtsService : LifecycleService() {
             setSessionActivity(openAppIntent())
             isActive = true
         }
+        BackgroundWatch.start(applicationContext)
+        BackgroundWatch.log("开始听书")
         ContextCompat.registerReceiver(this, noisy, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY), ContextCompat.RECEIVER_NOT_EXPORTED)
         wakeLock = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "daoyu:listen").apply { setReferenceCounted(false) }
         // With the screen off, Wi-Fi drops into power-save; on a weak signal requests then stall until the
@@ -144,6 +146,8 @@ class TtsService : LifecycleService() {
     private fun wifiOff() = wifiLocks.forEach { runCatching { if (it.isHeld) it.release() } }
 
     override fun onDestroy() {
+        BackgroundWatch.log("听书服务结束")
+        BackgroundWatch.stop(applicationContext)
         wakeLock?.release()
         wifiOff()
         unregisterReceiver(noisy)

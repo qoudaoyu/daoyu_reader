@@ -320,6 +320,7 @@ class TtsController(private val context: Context) {
                 }
                 _state.update { it.copy(loading = false) }
                 if (file == null) {
+                    if (netFailedText.contains(seg.text) && (BackgroundWatch.netBlocked || !BackgroundWatch.screenOn)) BackgroundWatch.pausedInBackground()
                     _messages.tryEmit(failures.remove(seg) ?: "所有语音引擎都不可用，已暂停")
                     pause()
                     // wait until the user resumes, then retry from this segment
@@ -591,7 +592,23 @@ class TtsController(private val context: Context) {
             failures.remove(seg)
             val f = if (seg.drama) synthesizeDrama(seg) else synthesizeWithFallback(seg)
             if (f != null) { _state.update { it.copy(status = "") }; return f }
-            if (!netFailedText.contains(seg.text)) break   // failed for another reason: stop retrying
+            if (!netFailedText.contains(seg.text)) { _state.update { it.copy(status = "") }; return null }   // another kind of failure
+        }
+        // Still no network and the screen is off: the system has most likely cut this app off in the background.
+        // Wait for it to come back (screen on / app opened) and carry on by itself, instead of pausing.
+        if (BackgroundWatch.netBlocked || !BackgroundWatch.screenOn) {
+            BackgroundWatch.pausedInBackground()
+            _state.update { it.copy(status = "等待网络恢复…") }
+            val until = System.currentTimeMillis() + 30 * 60_000L
+            while (System.currentTimeMillis() < until) {
+                delay(4000)
+                if (paused) continue
+                if (BackgroundWatch.netBlocked) continue
+                failures.remove(seg)
+                val f = if (seg.drama) synthesizeDrama(seg) else synthesizeWithFallback(seg)
+                if (f != null) { BackgroundWatch.log("网络恢复，继续朗读"); _state.update { it.copy(status = "") }; return f }
+                if (!netFailedText.contains(seg.text)) break
+            }
         }
         _state.update { it.copy(status = "") }
         return null
@@ -615,7 +632,10 @@ class TtsController(private val context: Context) {
             } catch (e: Exception) {
                 // a bad key or used-up quota will not fix itself; anything else gets two more tries
                 if (!(e is TtsException && e.skipEngine) && attempt++ < 2) { delay(800L * attempt); continue }
-                if ((e is TtsException && e.network) || e is java.io.IOException) netFailedText.add(text) else netFailedText.remove(text)
+                if ((e is TtsException && e.network) || e is java.io.IOException) {
+                    netFailedText.add(text)
+                    BackgroundWatch.networkFailed(e.message ?: e.javaClass.simpleName)
+                } else netFailedText.remove(text)
                 return e.message ?: e.javaClass.simpleName
             }
         }

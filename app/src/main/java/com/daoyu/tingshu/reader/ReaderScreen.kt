@@ -366,6 +366,8 @@ fun ReaderScreen(bookId: Long, onBack: () -> Unit, onOpenSettings: () -> Unit, o
             ListenPanel(book, theme, onStart = { vm.startListening() }, onOpenSettings = onOpenSettings, onRefresh = { vm.refreshBook() }, onOpenCast = onOpenCast)
         }
 
+        val bgCut by com.daoyu.tingshu.tts.BackgroundWatch.cutOff.collectAsState()
+        if (bgCut) BackgroundCutDialog(theme, onDismiss = { com.daoyu.tingshu.tts.BackgroundWatch.clearCutOff() })
         speakerPick?.let { (ch, off, current) ->
             val cast by app.director.cast(bookId).collectAsState()
             SpeakerDialog(theme, current, cast.members.filter { it.mergedInto == null }.sortedByDescending { it.lines }.map { it.name },
@@ -602,6 +604,39 @@ internal fun Chip(text: String, selected: Boolean, theme: ReaderTheme, onClick: 
             .clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 6.dp)
     ) {
         Text(text, color = if (selected) sel else theme.text, fontSize = 13.sp)
+    }
+}
+
+/** Shown after listening stopped because the system cut the network while the screen was off. */
+@Composable
+private fun BackgroundCutDialog(theme: ReaderTheme, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val pm = context.getSystemService(android.os.PowerManager::class.java)
+    val ignoring = pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
+        Surface(color = theme.bg, shape = RoundedCornerShape(16.dp)) {
+            Column(Modifier.width(300.dp).padding(20.dp)) {
+                Text("息屏后听书被系统断网", color = theme.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    "刚才息屏时，手机系统切断了刀鱼听书的后台网络，后面的句子合成不了，所以停了。不是 WiFi 信号的问题。\n\n" +
+                        "请在「应用信息 → 耗电管理」里打开「允许后台行为」（OPPO 上也可能叫「允许完全后台行为」）" +
+                        (if (ignoring) "。" else "，并允许「忽略电池优化」。"),
+                    color = theme.text, fontSize = 14.sp, lineHeight = 21.sp
+                )
+                Spacer(Modifier.height(14.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = onDismiss) { Text("知道了", color = theme.secondary) }
+                    if (!ignoring) TextButton(onClick = {
+                        runCatching { context.startActivity(android.content.Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, android.net.Uri.parse("package:${context.packageName}"))) }
+                    }) { Text("忽略电池优化", color = Palette.Gold) }
+                    TextButton(onClick = {
+                        runCatching { context.startActivity(android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:${context.packageName}"))) }
+                        onDismiss()
+                    }) { Text("去设置", color = Palette.Gold) }
+                }
+            }
+        }
     }
 }
 

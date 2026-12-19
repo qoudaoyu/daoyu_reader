@@ -51,4 +51,33 @@ class NetRetryTest {
         assertEquals(0, app.tts.netFailuresForTest)                     // every simulated failure was hit
         assertTrue(statuses.any { it.startsWith("网络不稳定") })          // and it reconnected instead of pausing
     }
+
+    /** 息屏时一直断网：不暂停，等网络回来后自己接着读，并提示是系统后台断网。 */
+    @OptIn(DelicateCoroutinesApi::class)
+    @Test fun screenOffCutWaitsAndResumes() {
+        val app = App.instance
+        val watch = com.daoyu.tingshu.tts.BackgroundWatch
+        app.tts.skipPlaybackForTest = true
+        app.tts.freeVoicesForTest = true
+        app.tts.clearCache()
+        val text = "第一章 雨夜\n江南的雨总是来得没有道理。前一刻还是满天碎金。\n"
+        val book = runBlocking { (app.importer.import("息屏断网.txt", text.toByteArray().inputStream()) as BookImporter.Result.Ok).book }
+        runBlocking { app.db.books().setDramaMode(book.id, true) }
+        val msgs = java.util.Collections.synchronizedList(ArrayList<String>())
+        val job = GlobalScope.launch(Dispatchers.Unconfined) { app.tts.messages.collect { msgs.add(it) } }
+        watch.screenForTest(false)
+        app.tts.netFailuresForTest = 18   // prefetch (3) + quick retries (5 x 3) all fail, the first wait-for-network try works
+        app.tts.start(runBlocking { app.db.books().get(book.id)!! }, 0, 0)
+        val t = System.currentTimeMillis()
+        while (msgs.isEmpty() && System.currentTimeMillis() - t < 120_000) {
+            ShadowLooper.idleMainLooper(1000, java.util.concurrent.TimeUnit.MILLISECONDS); Thread.sleep(30)
+        }
+        job.cancel()
+        watch.screenForTest(true)
+        println("NETRETRY2 msgs=$msgs log=${watch.recent().take(12)} st=${app.tts.state.value.status}")
+        app.tts.stop()
+        assertEquals(listOf("全书已读完"), msgs.toList())
+        assertTrue(watch.cutOff.value)
+        watch.clearCutOff()
+    }
 }

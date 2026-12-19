@@ -305,6 +305,20 @@ fun SettingsScreen(onBack: () -> Unit) {
                         context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")))
                     }) { Text("打开") }
                 }
+                // what happened to listening in the background, newest first (kept in memory until the app is closed)
+                var showLog by remember { mutableStateOf(false) }
+                val logLines = remember(showLog) { com.daoyu.tingshu.tts.BackgroundWatch.recent() }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("后台听书记录", fontSize = 15.sp)
+                        Text("息屏、断网、合成失败的时间，排查听书中断用", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                    }
+                    TextButton(onClick = { showLog = !showLog }) { Text(if (showLog) "收起" else "查看") }
+                }
+                if (showLog) {
+                    if (logLines.isEmpty()) Text("还没有记录。听一会儿书再来看。", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                    logLines.take(40).forEach { Text(it, fontSize = 12.sp, lineHeight = 17.sp) }
+                }
             }
 
             // ------------------------------------------------ cache
@@ -318,7 +332,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                 }
             }
 
-            Text("刀鱼听书 1.5.3", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.align(Alignment.CenterHorizontally).padding(vertical = 12.dp))
+            Text("刀鱼听书 1.5.4", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.align(Alignment.CenterHorizontally).padding(vertical = 12.dp))
         }
     }
 }
